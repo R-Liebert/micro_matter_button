@@ -138,8 +138,9 @@ constexpr uint32_t kBatteryPollIntervalMs = 12 * 60 * 60 * 1000;
 /* Low-battery threshold (mV) for CR2032 coin cell */
 constexpr int32_t kLowBatteryThresholdMv = 2400;
 
-/* Temperature reporting threshold: 0.20 C (in 0.01 C Matter units) */
+/* Temperature & humidity reporting thresholds: 0.20 C and 1.00 % RH (in 0.01 Matter units) */
 constexpr int16_t kTempReportThresholdCentiC = 20;
+constexpr uint16_t kHumReportThresholdCentiPct = 100;
 
 /* --- Timers --- */
 k_timer sSingleTapTimer;
@@ -186,6 +187,8 @@ const struct device *sSht40Device = nullptr;
 bool sIsSensorTimerStarted = false;
 bool sHasReportedTemp = false;
 int16_t sLastReportedTemp = 0;
+bool sHasReportedHum = false;
+uint16_t sLastReportedHum = 0;
 #endif
 
 /* Button mask: on 25015 the physical button is sw0 (DK_BTN1), on 25008 it is sw1 (DK_BTN2) */
@@ -507,7 +510,13 @@ void AppTask::SensorUpdateEventHandler()
 		sHasReportedTemp = true;
 		chip::app::Clusters::TemperatureMeasurement::Attributes::MeasuredValue::Set(kTempEndpointId, temp_matter);
 	}
-	chip::app::Clusters::RelativeHumidityMeasurement::Attributes::MeasuredValue::Set(kHumEndpointId, hum_matter);
+	if (!sHasReportedHum ||
+	    std::abs(static_cast<int32_t>(hum_matter) - static_cast<int32_t>(sLastReportedHum)) >=
+		    kHumReportThresholdCentiPct) {
+		sLastReportedHum = hum_matter;
+		sHasReportedHum = true;
+		chip::app::Clusters::RelativeHumidityMeasurement::Attributes::MeasuredValue::Set(kHumEndpointId, hum_matter);
+	}
 #endif /* CONFIG_SHT4X */
 }
 

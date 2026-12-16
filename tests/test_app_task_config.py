@@ -33,3 +33,11 @@ def test_temperature_report_threshold_is_0_2_celsius() -> None:
     text = APP_TASK_CPP.read_text(encoding="utf-8")
     assert "kTempReportThresholdCentiC = 20;" in text
     assert "std::abs(temp_matter - sLastReportedTemp) >= kTempReportThresholdCentiC" in text
+
+
+def test_humidity_report_threshold_is_1_percent() -> None:
+    """Verify humidity is only reported when change is >= 1.00 % RH (100 centi-%)."""
+    text = APP_TASK_CPP.read_text(encoding="utf-8")
+    assert "kHumReportThresholdCentiPct = 100;" in text
+    assert "kHumReportThresholdCentiPct" in text
+    assert "sLastReportedHum" in text
