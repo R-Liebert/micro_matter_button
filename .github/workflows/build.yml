@@ -71,13 +71,6 @@ jobs:
           mkdir -p dist
           cp build_25015_om1/zephyr/zephyr.hex dist/micro_matter_button_h25015_om1.hex
 
-      - name: Build HolyIoT 25008 Mode 1 (Dimmer + HA Events)
-        run: |
-          west build -s app -b holyiot_25008/nrf54l15/cpuapp -d build_25008_om1 --no-sysbuild -- \
-            -DBOARD_ROOT=${PWD}/app \
-            -DCONFIG_MATTER_BUTTON_MODE_1=y
-          cp build_25008_om1/zephyr/zephyr.hex dist/micro_matter_button_h25008_om1.hex
-
       - name: Upload precompiled hex binaries
         uses: actions/upload-artifact@v4
         with:
