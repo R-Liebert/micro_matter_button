@@ -185,6 +185,10 @@
 	status = "okay";
 };
 
+&adc {
+	status = "okay";
+};
+
 &clock {
 	status = "okay";
 };

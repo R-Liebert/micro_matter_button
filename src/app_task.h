@@ -46,6 +46,8 @@ private:
 		StatusLedBlink,
 		/* 25015 only: environmental sensor poll */
 		SensorPoll,
+		/* All modes: periodic battery voltage check (12h) */
+		BatteryPoll,
 	};
 
 	CHIP_ERROR Init();

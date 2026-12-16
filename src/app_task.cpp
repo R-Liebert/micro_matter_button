@@ -18,6 +18,10 @@
 
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
+#ifdef CONFIG_ADC
+#include <hal/nrf_saadc.h>
+#include <zephyr/drivers/adc.h>
+#endif
 #include <zephyr/logging/log.h>
 #include <algorithm>
 #include <cmath>
@@ -115,18 +119,27 @@ constexpr uint32_t kRotationWakeExtensionMs = 2500;
 constexpr uint32_t kDimmerTriggeredTimeout = 500;
 constexpr uint32_t kDimmerInterval = 300;
 
-/* Factory reset: 12s warning, 15s trigger */
-constexpr uint32_t kFactoryResetWarningMs = 12000;
-constexpr uint32_t kFactoryResetTriggerMs = 15000;
+/* Factory reset: 27s warning, 30s trigger */
+constexpr uint32_t kFactoryResetWarningMs = 27000;
+constexpr uint32_t kFactoryResetTriggerMs = 30000;
 
-/* LED blink: slow (50ms on / 950ms off) and fast (100ms on/off) */
+/* LED blink: slow (50ms on / 950ms off), fast (100ms on/off), low-battery (50ms on / 9950ms off) */
 constexpr uint32_t kSlowBlinkOnMs = 50;
 constexpr uint32_t kSlowBlinkOffMs = 950;
 constexpr uint32_t kFastBlinkMs = 100;
+constexpr uint32_t kLowBatteryBlinkOnMs = 50;
+constexpr uint32_t kLowBatteryBlinkOffMs = 9950;
 constexpr uint32_t kFactoryWarningWhiteMs = 500;
 
-/* Sensor poll: every 5 minutes */
+/* Sensor poll: every 5 minutes; Battery poll: every 12 hours */
 constexpr uint32_t kSensorPollIntervalMs = 300000;
+constexpr uint32_t kBatteryPollIntervalMs = 12 * 60 * 60 * 1000;
+
+/* Low-battery threshold (mV) for CR2032 coin cell */
+constexpr int32_t kLowBatteryThresholdMv = 2400;
+
+/* Temperature reporting threshold: 0.20 C (in 0.01 C Matter units) */
+constexpr int16_t kTempReportThresholdCentiC = 20;
 
 /* --- Timers --- */
 k_timer sSingleTapTimer;
@@ -139,6 +152,7 @@ k_timer sFactoryWarningTimer;
 k_timer sFactoryResetTimer;
 k_timer sStatusLedBlinkTimer;
 k_timer sSensorPollTimer;
+k_timer sBatteryPollTimer;
 
 Nrf::Matter::IdentifyCluster sIdentifyCluster(kLightEndpointId);
 
@@ -157,14 +171,21 @@ bool sInFactoryWarning = false;
 uint8_t sFactoryWarningBlinksRemaining = 0;
 
 /* --- LED state --- */
-enum class LedState { SlowBlink, FastBlink, Off };
+enum class LedState { SlowBlink, FastBlink, LowBatteryBlink, Off };
 LedState sLedState = LedState::SlowBlink;
 bool sStatusLedOn = false;
+bool sIsLowBattery = false;
+
+#ifdef CONFIG_ADC
+const struct device *sAdcDevice = nullptr;
+#endif
 
 /* --- Sensor devices (25015 only) --- */
 #ifdef CONFIG_SHT4X
 const struct device *sSht40Device = nullptr;
 bool sIsSensorTimerStarted = false;
+bool sHasReportedTemp = false;
+int16_t sLastReportedTemp = 0;
 #endif
 
 /* Button mask: on 25015 the physical button is sw0 (DK_BTN1), on 25008 it is sw1 (DK_BTN2) */
@@ -328,7 +349,65 @@ void AppTask::UpdateStatusLed()
 		dk_set_led_off(DK_LED1);
 		StartTimer(Timer::StatusLedBlink, kSlowBlinkOffMs);
 		break;
+	case LedState::LowBatteryBlink:
+		sStatusLedOn = false;
+		dk_set_led_off(DK_LED1);
+		StartTimer(Timer::StatusLedBlink, kLowBatteryBlinkOffMs);
+		break;
 	}
+}
+
+static void CheckBatteryVoltage()
+{
+#ifdef CONFIG_ADC
+	if (!sAdcDevice) {
+		return;
+	}
+
+	static constexpr uint8_t kAdcChannelId = 0;
+	static constexpr uint8_t kAdcResolution = 12;
+
+	struct adc_channel_cfg channel_cfg = {};
+	channel_cfg.gain = ADC_GAIN_1_4;
+	channel_cfg.reference = ADC_REF_INTERNAL;
+	channel_cfg.acquisition_time = ADC_ACQ_TIME_DEFAULT;
+	channel_cfg.channel_id = kAdcChannelId;
+	channel_cfg.input_positive = NRF_SAADC_INPUT_VDD;
+
+	if (adc_channel_setup(sAdcDevice, &channel_cfg) < 0) {
+		LOG_ERR("ADC channel setup failed");
+		return;
+	}
+
+	int16_t raw = 0;
+	struct adc_sequence sequence = {};
+	sequence.channels = BIT(kAdcChannelId);
+	sequence.buffer = &raw;
+	sequence.buffer_size = sizeof(raw);
+	sequence.resolution = kAdcResolution;
+
+	if (adc_read(sAdcDevice, &sequence) < 0) {
+		LOG_ERR("ADC read failed");
+		return;
+	}
+
+	int32_t mv = raw;
+	if (adc_raw_to_millivolts(adc_ref_internal(sAdcDevice), ADC_GAIN_1_4, kAdcResolution, &mv) < 0) {
+		LOG_ERR("ADC mv conversion failed");
+		return;
+	}
+
+	bool low = (mv > 0 && mv <= kLowBatteryThresholdMv);
+	LOG_INF("Battery VDD=%d mV (low=%d)", mv, low);
+
+	if (low != sIsLowBattery) {
+		sIsLowBattery = low;
+		if (Server::GetInstance().GetFabricTable().FabricCount() > 0) {
+			sLedState = sIsLowBattery ? LedState::LowBatteryBlink : LedState::Off;
+			AppTask::Instance().UpdateStatusLed();
+		}
+	}
+#endif /* CONFIG_ADC */
 }
 
 void AppTask::MatterEventHandler(const chip::DeviceLayer::ChipDeviceEvent *event, intptr_t)
@@ -358,7 +437,7 @@ void AppTask::MatterEventHandler(const chip::DeviceLayer::ChipDeviceEvent *event
 	bool isCommissioned = Server::GetInstance().GetFabricTable().FabricCount() > 0;
 
 	if (isCommissioned) {
-		sLedState = LedState::Off;
+		sLedState = sIsLowBattery ? LedState::LowBatteryBlink : LedState::Off;
 	} else if (sIsBleConnected) {
 		sLedState = LedState::FastBlink;
 	} else {
@@ -423,7 +502,11 @@ void AppTask::SensorUpdateEventHandler()
 
 	LOG_INF("Sensors: temp=%d (x100 C), hum=%u (x100 %%)", temp_matter, hum_matter);
 
-	chip::app::Clusters::TemperatureMeasurement::Attributes::MeasuredValue::Set(kTempEndpointId, temp_matter);
+	if (!sHasReportedTemp || std::abs(temp_matter - sLastReportedTemp) >= kTempReportThresholdCentiC) {
+		sLastReportedTemp = temp_matter;
+		sHasReportedTemp = true;
+		chip::app::Clusters::TemperatureMeasurement::Attributes::MeasuredValue::Set(kTempEndpointId, temp_matter);
+	}
 	chip::app::Clusters::RelativeHumidityMeasurement::Attributes::MeasuredValue::Set(kHumEndpointId, hum_matter);
 #endif /* CONFIG_SHT4X */
 }
@@ -512,11 +595,19 @@ void AppTask::TimerEventHandler(const Timer &timerType)
 			sStatusLedOn = !sStatusLedOn;
 			sStatusLedOn ? dk_set_led_on(DK_LED1) : dk_set_led_off(DK_LED1);
 			StartTimer(Timer::StatusLedBlink, sStatusLedOn ? kSlowBlinkOnMs : kSlowBlinkOffMs);
+		} else if (sLedState == LedState::LowBatteryBlink) {
+			sStatusLedOn = !sStatusLedOn;
+			sStatusLedOn ? dk_set_led_on(DK_LED1) : dk_set_led_off(DK_LED1);
+			StartTimer(Timer::StatusLedBlink, sStatusLedOn ? kLowBatteryBlinkOnMs : kLowBatteryBlinkOffMs);
 		}
 		break;
 
 	case Timer::SensorPoll:
 		SensorUpdateEventHandler();
+		break;
+
+	case Timer::BatteryPoll:
+		CheckBatteryVoltage();
 		break;
 
 	default:
@@ -689,6 +780,7 @@ void AppTask::UserTimerTimeoutCallback(k_timer *timer)
 	else if (timer == &sFactoryResetTimer)  timerType = Timer::FactoryReset;
 	else if (timer == &sStatusLedBlinkTimer) timerType = Timer::StatusLedBlink;
 	else if (timer == &sSensorPollTimer)    timerType = Timer::SensorPoll;
+	else if (timer == &sBatteryPollTimer)   timerType = Timer::BatteryPoll;
 	else return;
 
 	Nrf::PostTask([timerType]() { TimerEventHandler(timerType); });
@@ -714,6 +806,7 @@ CHIP_ERROR AppTask::Init()
 	k_timer_init(&sFactoryResetTimer,    AppTask::UserTimerTimeoutCallback, nullptr);
 	k_timer_init(&sStatusLedBlinkTimer,  AppTask::UserTimerTimeoutCallback, nullptr);
 	k_timer_init(&sSensorPollTimer,      AppTask::UserTimerTimeoutCallback, nullptr);
+	k_timer_init(&sBatteryPollTimer,     AppTask::UserTimerTimeoutCallback, nullptr);
 
 	/* Accelerometer: Wake-on-Turn enabled via LIS2DH12 INT1 (P2.00) */
 	sAccelDevice = DEVICE_DT_GET(DT_ALIAS(accel0));
@@ -739,6 +832,14 @@ CHIP_ERROR AppTask::Init()
 		sSht40Device = nullptr;
 	} else {
 		WriteLps22hbRegister(0x10, 0x00); /* CTRL_REG1: power-down mode */
+	}
+#endif
+
+#ifdef CONFIG_ADC
+	sAdcDevice = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(adc));
+	if (sAdcDevice && !device_is_ready(sAdcDevice)) {
+		LOG_ERR("ADC not ready.");
+		sAdcDevice = nullptr;
 	}
 #endif
 
@@ -782,6 +883,9 @@ CHIP_ERROR AppTask::Init()
 
 	bool commissioned = Server::GetInstance().GetFabricTable().FabricCount() > 0;
 
+	CheckBatteryVoltage();
+	k_timer_start(&sBatteryPollTimer, K_MSEC(kBatteryPollIntervalMs), K_MSEC(kBatteryPollIntervalMs));
+
 #ifdef CONFIG_SHT4X
 	if (commissioned && sSht40Device && !sIsSensorTimerStarted) {
 		LOG_INF("Device already commissioned — starting sensor measurements.");
@@ -790,7 +894,7 @@ CHIP_ERROR AppTask::Init()
 	}
 #endif
 
-	sLedState = commissioned ? LedState::Off : LedState::SlowBlink;
+	sLedState = commissioned ? (sIsLowBattery ? LedState::LowBatteryBlink : LedState::Off) : LedState::SlowBlink;
 	UpdateStatusLed();
 
 	return CHIP_NO_ERROR;
