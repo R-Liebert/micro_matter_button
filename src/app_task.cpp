@@ -191,12 +191,8 @@ bool sHasReportedHum = false;
 uint16_t sLastReportedHum = 0;
 #endif
 
-/* Button mask: on 25015 the physical button is sw0 (DK_BTN1), on 25008 it is sw1 (DK_BTN2) */
-#if defined(CONFIG_BOARD_HOLYIOT_25015_NRF54L15_CPUAPP)
+/* Physical button on HolyIoT 25015 is sw0 (DK_BTN1) */
 #define APPLICATION_BUTTON_MASK DK_BTN1_MSK
-#else
-#define APPLICATION_BUTTON_MASK DK_BTN2_MSK
-#endif
 
 #ifdef CONFIG_CHIP_ICD_UAT_SUPPORT
 #define UAT_BUTTON_MASK DK_BTN3_MSK
