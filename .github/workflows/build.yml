@@ -49,11 +49,12 @@ jobs:
           path: |
             .west
             nrf
+            nrfxlib
             zephyr
             modules
             bootloader
             tools
-          key: ncs-v3.2.4-matter-workspace-v1
+          key: ncs-v3.2.4-matter-workspace-v2
 
       - name: Initialize and update nRF Connect SDK v3.2.4
         if: steps.cache-ncs.outputs.cache-hit != 'true'
