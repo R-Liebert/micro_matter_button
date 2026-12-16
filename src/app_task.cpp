@@ -879,10 +879,6 @@ CHIP_ERROR AppTask::Init()
 	chip::app::Clusters::Switch::Attributes::NumberOfPositions::Set(kGenericSwitchEndpointId, 205);
 	chip::app::Clusters::Switch::Attributes::CurrentPosition::Set(kGenericSwitchEndpointId, 0);
 
-#ifdef CONFIG_MATTER_BUTTON_MODE_2
-	emberAfEndpointEnableDisable(kLightSwitchEndpointId, false);
-#endif
-
 	/* Disable sensor endpoints on boards without environmental sensors */
 #ifndef CONFIG_SHT4X
 	emberAfEndpointEnableDisable(kTempEndpointId, false);
